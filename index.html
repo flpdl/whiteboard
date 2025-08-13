@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Online Whiteboard (Local‑Only)</title>
+<style>
+  :root{
+    --ui-bg: rgba(30,31,34,.8);
+    --ui-border: rgba(255,255,255,.15);
+    --ui-text: #fff;
+    --accent: #4f9cff;
+  }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: #111;
+    overflow: hidden;
+    font-family: system-ui, -apple-system, Segoe UI, Roboto, Inter, Arial, sans-serif;
+    color: var(--ui-text);
+  }
+  /* Fullscreen canvas */
+  #board { position: fixed; inset: 0; display: block; touch-action: none; }
+
+  /* Minimal toolbar */
+  .toolbar{
+    position: fixed; top: env(safe-area-inset-top, 12px); left: env(safe-area-inset-left, 12px);
+    display: flex; gap: 8px; align-items: center; padding: 8px;
+    background: var(--ui-bg); backdrop-filter: blur(8px);
+    border: 1px solid var(--ui-border); border-radius: 14px;
+    box-shadow: 0 10px 30px rgba(0,0,0,.35);
+    z-index: 10; user-select: none;
+  }
+  .toolbar .btn {
+    display: inline-flex; align-items: center; justify-content: center;
+    height: 36px; min-width: 36px; padding: 0 10px;
+    border-radius: 10px; border: 1px solid var(--ui-border);
+    background: rgba(255,255,255,.04); color: var(--ui-text);
+    cursor: pointer; font-size: 14px; line-height: 1; gap: 8px;
+  }
+  .toolbar .btn[aria-pressed="true"]{ outline: 2px solid var(--accent); background: rgba(79,156,255,.12); }
+  .toolbar .btn:hover{ background: rgba(255,255,255,.08); }
+  .toolbar .sep{ width:1px; height: 26px; background: var(--ui-border); margin: 0 2px; }
+
+  .toolbar input[type="range"]{ width: 120px; accent-color: var(--accent); }
+  .toolbar input[type="color"]{ width: 36px; height: 36px; padding: 0; border: 1px solid var(--ui-border); border-radius: 10px; background: transparent; }
+
+  /* Floating help */
+  .help{ position: fixed; bottom: env(safe-area-inset-bottom, 12px); left: 50%; transform: translateX(-50%);
+    background: var(--ui-bg); border: 1px solid var(--ui-border); border-radius: 12px; padding: 8px 12px; font-size: 12px; opacity:.8 }
+
+  /* Optional checker grid */
+  .grid{ position: fixed; inset: 0; pointer-events: none; background-image: linear-gradient(to right, rgba(255,255,255,.06) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,.06) 1px, transparent 1px); background-size: 32px 32px; }
+  .grid.hidden{ display:none; }
+
+  @media (max-width: 560px){
+    .toolbar{ gap:6px; }
+    .toolbar .label{ display:none; }
+    .toolbar input[type="range"]{ width: 90px; }
+  }
+</style>
+</head>
+<body>
+  <canvas id="board"></canvas>
+  <div class="grid hidden" id="grid"></div>
+
+  <div class="toolbar" role="toolbar" aria-label="Whiteboard tools">
+    <button class="btn" id="tool-pen" aria-pressed="true" title="Pen (P)">✏️ <span class="label">Pen</span></button>
+    <button class="btn" id="tool-eraser" aria-pressed="false" title="Eraser (E)">🧽 <span class="label">Eraser</span></button>
+    <div class="sep" aria-hidden="true"></div>
+    <input type="color" id="color" value="#ffffff" title="Color" aria-label="Color picker" />
+    <input type="range" id="size" min="1" max="64" value="6" step="1" aria-label="Brush size" title="Brush size" />
+    <div class="sep" aria-hidden="true"></div>
+    <button class="btn" id="clear" title="Clear (C)">🗑️ <span class="label">Clear</span></button>
+    <button class="btn" id="save" title="Save PNG (S)">💾 <span class="label">Save</span></button>
+    <button class="btn" id="toggle-grid" title="Toggle Grid (G)">#️⃣ <span class="label">Grid</span></button>
+  </div>
+
+  <div class="help">Shortcuts: <strong>P</strong> pen · <strong>E</strong> eraser · <strong>[/]</strong> size · <strong>C</strong> clear · <strong>S</strong> save · <strong>G</strong> grid</div>
+
+<script>
+(function(){
+  const canvas = document.getElementById('board');
+  const ctx = canvas.getContext('2d');
+  const DPR = Math.max(1, window.devicePixelRatio || 1);
+
+  let tool = 'pen';
+  let color = document.getElementById('color').value;
+  let size = +document.getElementById('size').value;
+  let drawing = false;
+  let last = null;
+
+  const grid = document.getElementById('grid');
+
+  // Resize canvas to fill screen with proper DPR
+  function resize(){
+    const { innerWidth:w, innerHeight:h } = window;
+    const prev = ctx.getImageData(0,0,canvas.width,canvas.height);
+    canvas.width = Math.floor(w * DPR);
+    canvas.height = Math.floor(h * DPR);
+    canvas.style.width = w+'px';
+    canvas.style.height = h+'px';
+    ctx.setTransform(DPR,0,0,DPR,0,0);
+    // Restore previous image if size unchanged; else just keep blank.
+    try{ ctx.putImageData(prev, 0, 0); }catch(e){ /* ignore on first load */ }
+    // Improve stroke rendering
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+  }
+  resize();
+  window.addEventListener('resize', resize);
+
+  // Tool buttons
+  const penBtn = document.getElementById('tool-pen');
+  const eraserBtn = document.getElementById('tool-eraser');
+  function setTool(next){
+    tool = next;
+    const isPen = tool==='pen';
+    penBtn.setAttribute('aria-pressed', String(isPen));
+    eraserBtn.setAttribute('aria-pressed', String(!isPen));
+  }
+  penBtn.addEventListener('click', ()=> setTool('pen'));
+  eraserBtn.addEventListener('click', ()=> setTool('eraser'));
+
+  document.getElementById('color').addEventListener('input', e=>{ color = e.target.value; });
+  document.getElementById('size').addEventListener('input', e=>{ size = +e.target.value; });
+
+  document.getElementById('clear').addEventListener('click', clearBoard);
+  document.getElementById('save').addEventListener('click', savePNG);
+  document.getElementById('toggle-grid').addEventListener('click', ()=> grid.classList.toggle('hidden'));
+
+  // Drawing helpers
+  function getPoint(e){
+    if(e.touches && e.touches[0]){
+      return { x: e.touches[0].clientX, y: e.touches[0].clientY, p: e.touches[0].force || 0.5 };
+    }
+    // Pointer events give pressure; mouse defaults 0.5
+    const p = (e.pressure && e.pressure !== 0) ? e.pressure : 0.5;
+    return { x: e.clientX, y: e.clientY, p };
+  }
+
+  function begin(e){
+    e.preventDefault();
+    drawing = true;
+    last = getPoint(e);
+    drawDot(last); // draw a dot for taps
+  }
+
+  function draw(e){
+    if(!drawing) return;
+    const pt = getPoint(e);
+    stroke(last, pt);
+    last = pt;
+  }
+
+  function end(){ drawing = false; last = null; }
+
+  function stroke(a,b){
+    ctx.save();
+    if(tool==='eraser'){
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.strokeStyle = 'rgba(0,0,0,1)';
+    }else{
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.strokeStyle = color;
+    }
+    const dynamic = Math.max(0.2, Math.min(1, (a.p + b.p) / 2));
+    ctx.lineWidth = size * dynamic;
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawDot(p){
+    ctx.save();
+    if(tool==='eraser'){
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, size/2, 0, Math.PI*2);
+      ctx.fill();
+    }else{
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, size/2, 0, Math.PI*2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function clearBoard(){
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+  }
+
+  function savePNG(){
+    // Create a temporary canvas without DPR scaling for clean export
+    const exportCanvas = document.createElement('canvas');
+    exportCanvas.width = canvas.width; // already in physical px
+    exportCanvas.height = canvas.height;
+    const ex = exportCanvas.getContext('2d');
+    ex.drawImage(canvas,0,0);
+    const link = document.createElement('a');
+    link.download = `whiteboard-${new Date().toISOString().replace(/[:.]/g,'-')}.png`;
+    link.href = exportCanvas.toDataURL('image/png');
+    link.click();
+  }
+
+  // Pointer & touch/mouse support using Pointer Events
+  const opts = { passive: false };
+  canvas.addEventListener('pointerdown', begin, opts);
+  canvas.addEventListener('pointermove', draw, opts);
+  canvas.addEventListener('pointerup', end, opts);
+  canvas.addEventListener('pointercancel', end, opts);
+  canvas.addEventListener('pointerout', end, opts);
+
+  // Keyboard shortcuts
+  window.addEventListener('keydown', (e)=>{
+    if(e.target && ['INPUT','TEXTAREA','SELECT'].includes(e.target.tagName)) return;
+    if(e.key==='p' || e.key==='P'){ setTool('pen'); }
+    if(e.key==='e' || e.key==='E'){ setTool('eraser'); }
+    if(e.key==='['){ document.getElementById('size').value = Math.max(1, +document.getElementById('size').value - 1); size = +document.getElementById('size').value; }
+    if(e.key===']'){ document.getElementById('size').value = Math.min(64, +document.getElementById('size').value + 1); size = +document.getElementById('size').value; }
+    if(e.key==='c' || e.key==='C'){ clearBoard(); }
+    if(e.key==='s' || e.key==='S'){ e.preventDefault(); savePNG(); }
+    if(e.key==='g' || e.key==='G'){ grid.classList.toggle('hidden'); }
+  });
+
+  // Prevent context menu on long-press for a cleaner drawing UX
+  window.addEventListener('contextmenu', (e)=> e.preventDefault());
+})();
+</script>
+</body>
+</html>
